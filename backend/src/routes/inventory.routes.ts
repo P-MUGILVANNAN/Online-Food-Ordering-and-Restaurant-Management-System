@@ -13,6 +13,7 @@ import { validate } from '../middleware/validate.middleware';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/apiResponse';
 import { AppError } from '../utils/appError';
+import { calculateRecipeRequirements } from '../services/inventory.service';
 
 const router = Router();
 
@@ -76,6 +77,7 @@ router.post(
           z.object({
             ingredientId: z.string(),
             quantity: z.number().positive(),
+            unit: z.enum(['grams', 'kg', 'ml', 'liters', 'pieces', 'packets']).optional(),
           })
         )
         .min(1),
@@ -87,13 +89,54 @@ router.post(
       foodItemId: req.body.foodItemId,
       ...(req.body.variationId
         ? { variationId: req.body.variationId }
-        : { variationId: { $exists: false } }),
+        : { $or: [{ variationId: { $exists: false } }, { variationId: null }] }),
     };
-    const recipe = await RecipeModel.findOneAndUpdate(filter, req.body, {
+    const updatePayload = {
+      foodItemId: req.body.foodItemId,
+      ...(req.body.variationId ? { variationId: req.body.variationId } : {}),
+      ingredients: req.body.ingredients,
+      notes: req.body.notes,
+    };
+    const recipe = await RecipeModel.findOneAndUpdate(filter, updatePayload, {
       new: true,
       upsert: true,
     });
     return sendSuccess(res, recipe, 'Recipe saved', 201);
+  })
+);
+
+router.get(
+  '/recipes/calculate',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin', 'kitchen_staff'),
+  validate({
+    query: z.object({
+      foodItemId: z.string().min(1),
+      variationId: z.string().optional(),
+      servings: z.coerce.number().int().min(1).max(10000).default(1),
+      branchId: z.string().optional(),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const branchScope = resolveBranchScope(req, req.query.branchId as string | undefined);
+    const result = await calculateRecipeRequirements({
+      foodItemId: String(req.query.foodItemId),
+      variationId: req.query.variationId ? String(req.query.variationId) : undefined,
+      servings: Number(req.query.servings || 1),
+      branchId: branchScope,
+    });
+    return sendSuccess(res, result);
+  })
+);
+
+router.delete(
+  '/recipes/:id',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  asyncHandler(async (req, res) => {
+    const deleted = await RecipeModel.findByIdAndDelete(req.params.id);
+    if (!deleted) throw new AppError('Recipe not found', 404, 'NOT_FOUND');
+    return sendSuccess(res, null, 'Recipe deleted');
   })
 );
 
@@ -129,18 +172,20 @@ router.post(
       minStockLevel: z.number().min(0).optional(),
       batchNumber: z.string().optional(),
       expiryDate: z.string().optional(),
+      supplierId: z.string().optional(),
       reason: z.string().optional(),
     }),
   }),
   asyncHandler(async (req, res) => {
     const branchId = resolveBranchScope(req, req.body.branchId) || req.body.branchId;
-    const { ingredientId, type, quantity, minStockLevel, batchNumber, expiryDate, reason } = req.body;
+    const { ingredientId, type, quantity, minStockLevel, batchNumber, expiryDate, supplierId, reason } = req.body;
 
     const delta = type === 'stock_in' ? quantity : -quantity;
     const setFields: Record<string, unknown> = {};
     if (minStockLevel !== undefined) setFields.minStockLevel = minStockLevel;
     if (batchNumber) setFields.batchNumber = batchNumber;
     if (expiryDate) setFields.expiryDate = new Date(expiryDate);
+    if (supplierId) setFields.supplierId = supplierId;
     if (type === 'stock_in') setFields.lastRestockedAt = new Date();
 
     let updatedInv;
@@ -350,6 +395,70 @@ router.post(
     }
 
     return sendSuccess(res, claimedPo, 'Purchase order received and inventory updated');
+  })
+);
+
+router.patch(
+  '/purchases/:id/approve',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  asyncHandler(async (req, res) => {
+    const po = await PurchaseOrderModel.findById(req.params.id);
+    if (!po) throw new AppError('Purchase order not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(po.branchId));
+    if (po.status === 'Received') {
+      throw new AppError('Purchase order already received', 400, 'ALREADY_RECEIVED');
+    }
+    po.status = 'Approved';
+    po.approvedBy = req.user!.userId as never;
+    await po.save();
+    return sendSuccess(res, po, 'Purchase order approved');
+  })
+);
+
+router.post(
+  '/purchases/:id/payment',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  validate({
+    body: z.object({
+      amountMinor: z.number().int().min(1),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const po = await PurchaseOrderModel.findById(req.params.id);
+    if (!po) throw new AppError('Purchase order not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(po.branchId));
+
+    const remainingMinor = po.totalAmountMinor - po.paidAmountMinor;
+    if (req.body.amountMinor > remainingMinor) {
+      throw new AppError('Payment exceeds outstanding amount', 400, 'EXCEEDS_OUTSTANDING');
+    }
+
+    po.paidAmountMinor += req.body.amountMinor;
+    po.paymentStatus =
+      po.paidAmountMinor >= po.totalAmountMinor ? 'Paid' : po.paidAmountMinor > 0 ? 'Partial' : 'Unpaid';
+    await po.save();
+    return sendSuccess(res, po, 'Supplier payment recorded');
+  })
+);
+
+router.post(
+  '/purchases/:id/invoice',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  validate({
+    body: z.object({
+      invoiceUrl: z.string().min(3),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const po = await PurchaseOrderModel.findById(req.params.id);
+    if (!po) throw new AppError('Purchase order not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(po.branchId));
+    po.invoiceUrl = req.body.invoiceUrl;
+    await po.save();
+    return sendSuccess(res, po, 'Purchase invoice attached');
   })
 );
 

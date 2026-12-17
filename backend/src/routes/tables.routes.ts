@@ -36,6 +36,7 @@ router.post(
       tableNumber: z.string().min(1),
       capacity: z.number().int().min(1).max(24),
       floorZone: z.string().default('Main Hall'),
+      status: z.enum(['Available', 'Reserved', 'Occupied', 'Cleaning', 'Unavailable']).default('Available'),
     }),
   }),
   asyncHandler(async (req, res) => {
@@ -67,13 +68,37 @@ router.patch(
     }),
   }),
   asyncHandler(async (req, res) => {
-    const table = await TableModel.findByIdAndUpdate(
-      req.params.id,
-      { $set: { status: req.body.status } },
-      { new: true }
-    );
-    if (!table) throw new AppError('Table not found', 404, 'NOT_FOUND');
-    return sendSuccess(res, table, 'Table status updated');
+    const existing = await TableModel.findById(req.params.id);
+    if (!existing) throw new AppError('Table not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(existing.branchId));
+
+    existing.status = req.body.status;
+    await existing.save();
+    return sendSuccess(res, existing, 'Table status updated');
+  })
+);
+
+router.put(
+  '/tables/:id',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  validate({
+    body: z.object({
+      tableNumber: z.string().min(1).optional(),
+      capacity: z.number().int().min(1).max(24).optional(),
+      floorZone: z.string().min(1).optional(),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const table = await TableModel.findById(req.params.id);
+    if (!table || table.isDeleted) throw new AppError('Table not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(table.branchId));
+
+    if (req.body.tableNumber !== undefined) table.tableNumber = req.body.tableNumber;
+    if (req.body.capacity !== undefined) table.capacity = req.body.capacity;
+    if (req.body.floorZone !== undefined) table.floorZone = req.body.floorZone;
+    await table.save();
+    return sendSuccess(res, table, 'Table updated');
   })
 );
 
@@ -267,6 +292,144 @@ router.post(
       { $set: { status: 'Available', currentSessionId: null } }
     );
     return sendSuccess(res, session, 'Table cleared and session closed');
+  })
+);
+
+router.get(
+  '/dine-in/sessions',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin', 'waiter', 'cashier'),
+  asyncHandler(async (req, res) => {
+    const branchScope = resolveBranchScope(req, req.query.branchId as string | undefined);
+    const filter: Record<string, unknown> = { status: { $in: ['active', 'bill_requested'] } };
+    if (branchScope) filter.branchId = branchScope;
+
+    const sessions = await DineInSessionModel.find(filter)
+      .populate('tableId', 'tableNumber floorZone capacity')
+      .populate('branchId', 'name code')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const sessionIds = sessions.map((s) => s._id);
+    const orders = await OrderModel.find({
+      dineInSessionId: { $in: sessionIds },
+      status: { $nin: ['Cancelled', 'Rejected'] },
+    })
+      .select('dineInSessionId orderNumber totalMinor status paymentStatus')
+      .lean();
+
+    const enriched = sessions.map((s) => {
+      const sOrders = orders.filter((o) => String(o.dineInSessionId) === String(s._id));
+      const grandTotalMinor = sOrders.reduce((sum, o) => sum + o.totalMinor, 0);
+      return { ...s, orders: sOrders, grandTotalMinor };
+    });
+
+    return sendSuccess(res, enriched);
+  })
+);
+
+router.post(
+  '/dine-in/sessions/merge',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin', 'waiter', 'cashier'),
+  validate({
+    body: z.object({
+      sourceSessionId: z.string(),
+      targetSessionId: z.string(),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const { sourceSessionId, targetSessionId } = req.body;
+    if (sourceSessionId === targetSessionId) {
+      throw new AppError('Cannot merge a session into itself', 400, 'INVALID_MERGE');
+    }
+
+    const [source, target] = await Promise.all([
+      DineInSessionModel.findById(sourceSessionId),
+      DineInSessionModel.findById(targetSessionId),
+    ]);
+    if (!source || !target) throw new AppError('Dine-in session not found', 404, 'NOT_FOUND');
+    if (String(source.branchId) !== String(target.branchId)) {
+      throw new AppError('Cannot merge sessions across different branches', 400, 'CROSS_BRANCH_MERGE');
+    }
+    resolveBranchScope(req, String(target.branchId));
+
+    if (source.status === 'closed' || target.status === 'closed') {
+      throw new AppError('Both sessions must be active to merge', 400, 'SESSION_CLOSED');
+    }
+
+    // Reassign orders without duplicating order totals
+    await OrderModel.updateMany(
+      { dineInSessionId: source._id },
+      { $set: { dineInSessionId: target._id } }
+    );
+
+    const uniqueOrderIds = Array.from(
+      new Set([...target.orderIds.map(String), ...source.orderIds.map(String)])
+    );
+    target.orderIds = uniqueOrderIds as never;
+    target.guestCount += source.guestCount;
+    await target.save();
+
+    source.orderIds = [];
+    source.status = 'closed';
+    source.closedAt = new Date();
+    await source.save();
+
+    await TableModel.updateOne(
+      { _id: source.tableId },
+      { $set: { status: 'Available', currentSessionId: null } }
+    );
+
+    const mergedOrders = await OrderModel.find({
+      dineInSessionId: target._id,
+      status: { $nin: ['Cancelled', 'Rejected'] },
+    }).lean();
+    const grandTotalMinor = mergedOrders.reduce((sum, o) => sum + o.totalMinor, 0);
+
+    return sendSuccess(
+      res,
+      { session: target, orders: mergedOrders, grandTotalMinor },
+      'Bills merged successfully'
+    );
+  })
+);
+
+router.post(
+  '/dine-in/session/:id/split-bill',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin', 'waiter', 'cashier'),
+  validate({
+    body: z.object({
+      splitCount: z.number().int().min(2).max(20),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const session = await DineInSessionModel.findById(req.params.id);
+    if (!session) throw new AppError('Session not found', 404, 'NOT_FOUND');
+    resolveBranchScope(req, String(session.branchId));
+
+    const orders = await OrderModel.find({
+      dineInSessionId: session._id,
+      status: { $nin: ['Cancelled', 'Rejected'] },
+    }).lean();
+
+    const grandTotalMinor = orders.reduce((sum, o) => sum + o.totalMinor, 0);
+    const { splitCount } = req.body;
+    const baseShareMinor = Math.floor(grandTotalMinor / splitCount);
+    const remainderMinor = grandTotalMinor % splitCount;
+
+    const shares = Array.from({ length: splitCount }, (_, idx) => ({
+      guestIndex: idx + 1,
+      amountMinor: baseShareMinor + (idx < remainderMinor ? 1 : 0),
+    }));
+
+    return sendSuccess(res, {
+      sessionId: session._id,
+      grandTotalMinor,
+      splitCount,
+      shares,
+    });
   })
 );
 

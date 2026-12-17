@@ -121,22 +121,21 @@ export function CheckoutPage() {
       if (paymentMethod !== 'cod') {
         const gwRes = await api.post('/payments/create-order', { orderId: createdOrder._id });
         const gw = gwRes.data.data;
-        // In local test-mode without live Razorpay checkout popup, verify test payment
-        if (gw.mode === 'simulated_test') {
-          navigate(`/payment-gateway/${createdOrder._id}`, {
-            state: { order: createdOrder, gatewayOrder: gw },
-          });
-          return createdOrder;
-        }
+        navigate(`/payment-gateway/${createdOrder._id}`, {
+          state: { order: createdOrder, gatewayOrder: gw, paymentMethod },
+        });
+        return createdOrder;
       }
 
       navigate(`/orders/${createdOrder._id}`);
       return createdOrder;
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['cart'] });
+      if (paymentMethod === 'cod') {
+        queryClient.invalidateQueries({ queryKey: ['cart'] });
+        dispatch(addToast({ type: 'success', message: 'Order placed successfully!' }));
+      }
       queryClient.invalidateQueries({ queryKey: ['orders'] });
-      dispatch(addToast({ type: 'success', message: 'Order placed successfully!' }));
     },
     onError: (err: { response?: { data?: { message?: string } } }) => {
       dispatch(

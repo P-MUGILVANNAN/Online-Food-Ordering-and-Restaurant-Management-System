@@ -7,6 +7,7 @@ import { validate } from '../middleware/validate.middleware';
 import { asyncHandler } from '../utils/asyncHandler';
 import { sendSuccess } from '../utils/apiResponse';
 import { AppError } from '../utils/appError';
+import { assignPendingDeliveriesToPartner } from '../services/order.service';
 import { UserRole } from '../types/roles';
 
 const router = Router();
@@ -58,6 +59,10 @@ router.post(
         'Delivery Partner',
       ]),
       salaryMinor: z.number().int().min(0).default(2500000),
+      joiningDate: z.string().optional(),
+      shiftStart: z.string().default('09:00'),
+      shiftEnd: z.string().default('18:00'),
+      status: z.enum(['Active', 'On Leave', 'Inactive', 'Terminated']).default('Active'),
       vehicleNumber: z.string().optional(),
     }),
   }),
@@ -68,6 +73,7 @@ router.post(
 
     const role = DESIGNATION_TO_ROLE[req.body.designation] || 'waiter';
     const passwordHash = await bcrypt.hash(req.body.password, 10);
+    const isActive = !['Inactive', 'Terminated'].includes(req.body.status);
 
     const user = await UserModel.create({
       name: req.body.name,
@@ -76,6 +82,7 @@ router.post(
       passwordHash,
       role,
       branchId,
+      isActive,
       isEmailVerified: true,
     });
 
@@ -84,9 +91,17 @@ router.post(
       employeeCode: `EMP-${Date.now().toString().slice(-5)}`,
       branchId,
       designation: req.body.designation,
+      joiningDate: req.body.joiningDate ? new Date(req.body.joiningDate) : new Date(),
       salaryMinor: req.body.salaryMinor,
+      shiftStart: req.body.shiftStart,
+      shiftEnd: req.body.shiftEnd,
+      status: req.body.status,
       vehicleNumber: req.body.vehicleNumber,
     });
+
+    if (role === 'delivery_partner' && isActive) {
+      await assignPendingDeliveriesToPartner(String(user._id), branchId);
+    }
 
     return sendSuccess(res, { employee, user }, 'Employee registered', 201);
   })

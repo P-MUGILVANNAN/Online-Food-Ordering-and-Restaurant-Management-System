@@ -1,12 +1,136 @@
 import mongoose from 'mongoose';
 import {
   FoodItemModel,
+  IngredientModel,
   InventoryModel,
   IOrder,
   RecipeModel,
+  RecipeUnit,
   StockTransactionModel,
 } from '../models';
 import { AppError } from '../utils/appError';
+
+export function convertUnitQuantity(
+  quantity: number,
+  fromUnit: string | undefined,
+  toUnit: string
+): number {
+  const from = (fromUnit || toUnit).toLowerCase();
+  const to = toUnit.toLowerCase();
+  if (from === to) return quantity;
+  if (from === 'kg' && to === 'grams') return quantity * 1000;
+  if (from === 'grams' && to === 'kg') return quantity / 1000;
+  if (from === 'liters' && to === 'ml') return quantity * 1000;
+  if (from === 'ml' && to === 'liters') return quantity / 1000;
+  return quantity;
+}
+
+export function formatSmartUnit(quantity: number, unit: string): { value: number; unit: string; label: string } {
+  const u = unit.toLowerCase();
+  if (u === 'grams' && Math.abs(quantity) >= 1000) {
+    const val = Number((quantity / 1000).toFixed(2));
+    return { value: val, unit: 'kg', label: `${val} kg` };
+  }
+  if (u === 'ml' && Math.abs(quantity) >= 1000) {
+    const val = Number((quantity / 1000).toFixed(2));
+    return { value: val, unit: 'L', label: `${val} L` };
+  }
+  const rounded = Number(quantity.toFixed(2));
+  const shortUnit = u === 'grams' ? 'g' : u === 'liters' ? 'L' : unit;
+  return { value: rounded, unit: shortUnit, label: `${rounded} ${shortUnit}` };
+}
+
+async function findRecipeForFood(foodItemId: unknown, variationId?: unknown) {
+  let recipe = variationId
+    ? await RecipeModel.findOne({ foodItemId, variationId }).lean()
+    : null;
+
+  if (!recipe) {
+    recipe = await RecipeModel.findOne({
+      foodItemId,
+      $or: [{ variationId: { $exists: false } }, { variationId: null }],
+    }).lean();
+  }
+
+  if (!recipe) {
+    recipe = await RecipeModel.findOne({ foodItemId }).lean();
+  }
+
+  return recipe;
+}
+
+async function resolveFoodItemIngredients(
+  foodItemId: unknown,
+  variationId?: unknown,
+  multiplier = 1,
+  visited = new Set<string>()
+): Promise<{
+  configured: boolean;
+  isCombo: boolean;
+  comboCount: number;
+  quantities: Map<string, number>;
+}> {
+  const idStr = String(foodItemId);
+  const quantities = new Map<string, number>();
+  if (visited.has(idStr)) {
+    return { configured: false, isCombo: false, comboCount: 0, quantities };
+  }
+  visited.add(idStr);
+
+  const food = await FoodItemModel.findById(foodItemId).select('comboItems').lean();
+  const comboItems = food?.comboItems || [];
+
+  if (comboItems.length > 0) {
+    let anyConfigured = false;
+    for (const ci of comboItems) {
+      const sub = await resolveFoodItemIngredients(
+        ci.foodItemId,
+        undefined,
+        multiplier * (ci.quantity || 1),
+        new Set(visited)
+      );
+      if (sub.configured) anyConfigured = true;
+      for (const [ingId, qty] of sub.quantities.entries()) {
+        quantities.set(ingId, (quantities.get(ingId) || 0) + qty);
+      }
+    }
+    if (anyConfigured) {
+      return { configured: true, isCombo: true, comboCount: comboItems.length, quantities };
+    }
+  }
+
+  const recipe = await findRecipeForFood(foodItemId, variationId);
+  if (!recipe || recipe.ingredients.length === 0) {
+    return {
+      configured: false,
+      isCombo: comboItems.length > 0,
+      comboCount: comboItems.length,
+      quantities,
+    };
+  }
+
+  const ingIds = recipe.ingredients.map((i) => i.ingredientId);
+  const ingDocs = await IngredientModel.find({ _id: { $in: ingIds } }).select('unit').lean();
+  const unitMap = new Map(ingDocs.map((d) => [String(d._id), d.unit]));
+
+  for (const ing of recipe.ingredients) {
+    const key = String(ing.ingredientId);
+    const targetUnit = unitMap.get(key) || 'grams';
+    const convertedPerServing = convertUnitQuantity(
+      ing.quantity,
+      (ing as { unit?: RecipeUnit }).unit || targetUnit,
+      targetUnit
+    );
+    quantities.set(key, (quantities.get(key) || 0) + convertedPerServing * multiplier);
+  }
+
+  return {
+    configured: true,
+    isCombo: comboItems.length > 0,
+    comboCount: comboItems.length,
+    quantities,
+  };
+}
 
 async function getRequiredIngredientsForOrder(
   order: Pick<IOrder, 'items'>
@@ -14,33 +138,113 @@ async function getRequiredIngredientsForOrder(
   const required = new Map<string, number>();
 
   for (const item of order.items) {
-    let recipe = item.variationId
-      ? await RecipeModel.findOne({
-          foodItemId: item.foodItemId,
-          variationId: item.variationId,
-        })
-      : null;
-
-    if (!recipe) {
-      recipe = await RecipeModel.findOne({
-        foodItemId: item.foodItemId,
-        variationId: { $exists: false },
-      });
-    }
-
-    if (!recipe) {
-      recipe = await RecipeModel.findOne({ foodItemId: item.foodItemId });
-    }
-
-    if (recipe) {
-      for (const ing of recipe.ingredients) {
-        const key = String(ing.ingredientId);
-        required.set(key, (required.get(key) || 0) + ing.quantity * item.quantity);
-      }
+    const resolved = await resolveFoodItemIngredients(
+      item.foodItemId,
+      item.variationId,
+      item.quantity
+    );
+    for (const [key, qty] of resolved.quantities.entries()) {
+      required.set(key, (required.get(key) || 0) + qty);
     }
   }
 
   return required;
+}
+
+export async function calculateRecipeRequirements(params: {
+  foodItemId: string;
+  variationId?: string;
+  servings: number;
+  branchId?: string;
+}) {
+  const servings = Math.max(1, Math.floor(params.servings || 1));
+  const food = await FoodItemModel.findOne({ _id: params.foodItemId, isDeleted: false })
+    .populate('categoryId', 'name slug')
+    .populate('comboItems.foodItemId', 'name')
+    .lean();
+
+  if (!food) {
+    throw new AppError('Food item not found', 404, 'NOT_FOUND');
+  }
+
+  const resolved = await resolveFoodItemIngredients(params.foodItemId, params.variationId, 1);
+
+  if (!resolved.configured || resolved.quantities.size === 0) {
+    return {
+      recipeConfigured: false,
+      foodItem: food,
+      isCombo: resolved.isCombo,
+      comboItems: food.comboItems || [],
+      servings,
+      hasInsufficientStock: false,
+      items: [],
+    };
+  }
+
+  const ingredientIds = Array.from(resolved.quantities.keys());
+  const [ingredients, inventoryRows] = await Promise.all([
+    IngredientModel.find({ _id: { $in: ingredientIds }, isDeleted: false }).lean(),
+    InventoryModel.find({
+      ...(params.branchId ? { branchId: params.branchId } : {}),
+      ingredientId: { $in: ingredientIds },
+    }).lean(),
+  ]);
+
+  const ingMap = new Map(ingredients.map((i) => [String(i._id), i]));
+  const now = new Date();
+
+  const items = ingredientIds.map((ingId) => {
+    const ingDoc = ingMap.get(ingId);
+    const unit = ingDoc?.unit || 'grams';
+    const perServingQty = Number((resolved.quantities.get(ingId) || 0).toFixed(4));
+    const totalRequiredQty = Number((perServingQty * servings).toFixed(4));
+
+    const branchRows = inventoryRows.filter((r) => String(r.ingredientId) === ingId);
+    const availableStock = branchRows.reduce(
+      (sum, r) => sum + Math.max(0, r.currentStock - r.reservedStock),
+      0
+    );
+    const minStockLevel = branchRows.reduce((sum, r) => sum + (r.minStockLevel || 0), 0);
+    const isExpired = branchRows.some((r) => r.expiryDate && new Date(r.expiryDate) < now);
+    const remainingStock = Number((availableStock - totalRequiredQty).toFixed(4));
+
+    let status: 'Sufficient' | 'Low Stock' | 'Insufficient' = 'Sufficient';
+    if (remainingStock < 0 || isExpired) {
+      status = 'Insufficient';
+    } else if (remainingStock <= minStockLevel) {
+      status = 'Low Stock';
+    }
+
+    return {
+      ingredientId: ingId,
+      ingredientName: ingDoc?.name || 'Unknown Ingredient',
+      sku: ingDoc?.sku || '',
+      unit,
+      perServingQty,
+      totalRequiredQty,
+      displayPerServing: formatSmartUnit(perServingQty, unit),
+      displayTotalRequired: formatSmartUnit(totalRequiredQty, unit),
+      availableStock: Number(availableStock.toFixed(2)),
+      displayAvailableStock: formatSmartUnit(availableStock, unit),
+      remainingStock: Number(remainingStock.toFixed(2)),
+      displayRemainingStock: formatSmartUnit(Math.max(0, remainingStock), unit),
+      minStockLevel,
+      isExpired,
+      status,
+    };
+  });
+
+  const hasInsufficientStock = items.some((i) => i.status === 'Insufficient');
+
+  return {
+    recipeConfigured: true,
+    foodItem: food,
+    isCombo: resolved.isCombo,
+    comboItems: food.comboItems || [],
+    servings,
+    hasInsufficientStock,
+    items,
+  };
 }
 
 export async function reserveIngredientsForOrder(

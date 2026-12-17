@@ -1,8 +1,11 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
+export type RecipeUnit = 'grams' | 'kg' | 'ml' | 'liters' | 'pieces' | 'packets';
+
 export interface IRecipeIngredient {
   ingredientId: mongoose.Types.ObjectId;
   quantity: number;
+  unit?: RecipeUnit;
 }
 
 export interface IRecipe extends Document {
@@ -22,6 +25,10 @@ const recipeSchema = new Schema<IRecipe>(
       {
         ingredientId: { type: Schema.Types.ObjectId, ref: 'Ingredient', required: true },
         quantity: { type: Number, required: true, min: 0.01 },
+        unit: {
+          type: String,
+          enum: ['grams', 'kg', 'ml', 'liters', 'pieces', 'packets'],
+        },
       },
     ],
     notes: { type: String },

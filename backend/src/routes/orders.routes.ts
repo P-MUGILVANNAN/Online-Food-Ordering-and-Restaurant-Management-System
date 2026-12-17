@@ -7,7 +7,9 @@ import {
   CartModel,
   CouponModel,
   CustomerProfileModel,
+  DeliveryModel,
   DineInSessionModel,
+  EmployeeModel,
   FoodItemModel,
   FoodVariationModel,
   InvoiceModel,
@@ -25,6 +27,7 @@ import { sendSuccess } from '../utils/apiResponse';
 import { AppError } from '../utils/appError';
 import { calculatePercentage } from '../utils/money';
 import {
+  autoAssignAvailableDeliveryPartner,
   generateOrderNumber,
   generateOtpCode,
   isValidOrderTransition,
@@ -319,10 +322,12 @@ router.post(
         receiptNumber: `RCPT-${orderNumber.replace('ORD-', '')}`,
       });
 
-      await CartModel.updateOne(
-        { userId: customerId },
-        { $set: { items: [], couponCode: undefined } }
-      );
+      if (body.paymentMethod === 'cod') {
+        await CartModel.updateOne(
+          { userId: customerId },
+          { $set: { items: [], couponCode: undefined } }
+        );
+      }
 
       if (body.dineInSessionId) {
         await DineInSessionModel.updateOne(
@@ -360,24 +365,27 @@ router.post(
     if (createdOrder) {
       const ord = createdOrder as InstanceType<typeof OrderModel>;
       await ensureInvoiceForOrder(ord);
-      emitOrderUpdate(ord, 'order:created', ord);
+      if (ord.paymentMethod === 'cod') {
+        await autoAssignAvailableDeliveryPartner(ord);
+        emitOrderUpdate(ord, 'order:created', ord);
 
-      // Notify branch admins
-      const branchStaff = await UserModel.find({
-        branchId: ord.branchId,
-        role: { $in: ['branch_admin', 'kitchen_staff'] },
-        isActive: true,
-      }).select('_id');
-
-      for (const staff of branchStaff) {
-        await createNotification({
-          userId: staff._id as mongoose.Types.ObjectId,
+        // Notify branch admins & kitchen staff
+        const branchStaff = await UserModel.find({
           branchId: ord.branchId,
-          type: 'ORDER_PLACED',
-          title: `New Order ${ord.orderNumber}`,
-          message: `New ${ord.orderType} order received (${ord.items.length} items).`,
-          link: `/admin/orders`,
-        });
+          role: { $in: ['branch_admin', 'kitchen_staff'] },
+          isActive: true,
+        }).select('_id');
+
+        for (const staff of branchStaff) {
+          await createNotification({
+            userId: staff._id as mongoose.Types.ObjectId,
+            branchId: ord.branchId,
+            type: 'ORDER_PLACED',
+            title: `New Order ${ord.orderNumber}`,
+            message: `New ${ord.orderType} order received (${ord.items.length} items).`,
+            link: `/admin/orders`,
+          });
+        }
       }
     }
 
@@ -403,6 +411,8 @@ router.get(
     } else {
       const branchScope = resolveBranchScope(req, req.query.branchId as string | undefined);
       if (branchScope) filter.branchId = branchScope;
+      // Hide unpaid online orders from admin/kitchen until payment is completed
+      filter.$nor = [{ paymentMethod: { $ne: 'cod' }, paymentStatus: { $in: ['Pending', 'Failed'] } }];
     }
 
     if (status) filter.status = status;
@@ -519,6 +529,7 @@ router.patch(
 
     if (nextStatus === 'Order Confirmed') {
       await reserveIngredientsForOrder(order, req.user!.userId);
+      await autoAssignAvailableDeliveryPartner(order);
     } else if (nextStatus === 'Preparing') {
       await deductIngredientsForOrder(order, req.user!.userId);
     } else if (nextStatus === 'Cancelled' || nextStatus === 'Rejected') {

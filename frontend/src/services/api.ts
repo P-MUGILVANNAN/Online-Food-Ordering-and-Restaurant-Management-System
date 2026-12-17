@@ -9,7 +9,8 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('rms_access_token');
+  const token =
+    sessionStorage.getItem('rms_access_token') || localStorage.getItem('rms_access_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -51,7 +52,8 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        const refreshToken = localStorage.getItem('rms_refresh_token');
+        const refreshToken =
+          sessionStorage.getItem('rms_refresh_token') || localStorage.getItem('rms_refresh_token');
         const { data } = await axios.post(
           `${API_BASE_URL}/auth/refresh`,
           { refreshToken },
@@ -59,14 +61,21 @@ api.interceptors.response.use(
         );
         const newAccessToken = data.data.accessToken;
         const newRefreshToken = data.data.refreshToken;
+        sessionStorage.setItem('rms_access_token', newAccessToken);
         localStorage.setItem('rms_access_token', newAccessToken);
-        if (newRefreshToken) localStorage.setItem('rms_refresh_token', newRefreshToken);
+        if (newRefreshToken) {
+          sessionStorage.setItem('rms_refresh_token', newRefreshToken);
+          localStorage.setItem('rms_refresh_token', newRefreshToken);
+        }
 
         processQueue(null, newAccessToken);
         originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
         return api(originalRequest);
       } catch (refreshErr) {
         processQueue(refreshErr, null);
+        sessionStorage.removeItem('rms_access_token');
+        sessionStorage.removeItem('rms_refresh_token');
+        sessionStorage.removeItem('rms_user');
         localStorage.removeItem('rms_access_token');
         localStorage.removeItem('rms_refresh_token');
         localStorage.removeItem('rms_user');

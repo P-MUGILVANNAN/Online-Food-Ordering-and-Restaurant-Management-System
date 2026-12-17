@@ -31,7 +31,16 @@ const envSchema = z.object({
   SMTP_FROM: z.string().optional().default('SpiceCraft Kitchen <no-reply@spicecraft.local>'),
 });
 
-const parsed = envSchema.safeParse(process.env);
+const normalizedEnv = {
+  ...process.env,
+  SMTP_HOST: process.env.SMTP_HOST || process.env.EMAIL_HOST || '',
+  SMTP_PORT: process.env.SMTP_PORT || process.env.EMAIL_PORT || 587,
+  SMTP_USER: process.env.SMTP_USER || process.env.EMAIL_USER || '',
+  SMTP_PASS:
+    process.env.SMTP_PASS || process.env.EMAIL_PASSWORD || process.env.EMAIL_PASS || '',
+};
+
+const parsed = envSchema.safeParse(normalizedEnv);
 if (!parsed.success) {
   console.error('Invalid environment configuration:', parsed.error.flatten().fieldErrors);
   process.exit(1);
