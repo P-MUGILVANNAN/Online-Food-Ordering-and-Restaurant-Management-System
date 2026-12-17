@@ -1,0 +1,50 @@
+{
+  "info": {
+    "name": "SpiceCraft Kitchen RMS API v1",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api/v1" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth - Login",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/auth/login",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"email\":\"customer1@example.com\",\"password\":\"Password@123\"}"
+        }
+      }
+    },
+    {
+      "name": "Catalog - List Foods",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/foods?page=1&limit=12"
+      }
+    },
+    {
+      "name": "Orders - Place Order",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Authorization", "value": "Bearer {{token}}" }
+        ],
+        "url": "{{baseUrl}}/orders"
+      }
+    },
+    {
+      "name": "Analytics - Dashboard KPIs",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/analytics/dashboard"
+      }
+    }
+  ]
+}
