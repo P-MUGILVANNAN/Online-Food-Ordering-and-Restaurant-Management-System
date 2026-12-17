@@ -16,6 +16,7 @@ import { sendSuccess } from '../utils/apiResponse';
 import { AppError } from '../utils/appError';
 import { emitOrderUpdate } from '../sockets';
 import { createNotification } from '../services/notification.service';
+import { assignPendingDeliveriesToPartner } from '../services/order.service';
 
 const router = Router();
 
@@ -203,9 +204,19 @@ router.patch(
       { $set: { isAvailableForDelivery: req.body.isAvailableForDelivery } },
       { new: true }
     );
+    let newlyAssignedCount = 0;
+    if (req.body.isAvailableForDelivery && emp) {
+      newlyAssignedCount = await assignPendingDeliveriesToPartner(
+        req.user!.userId,
+        emp.branchId
+      );
+    }
     return sendSuccess(
       res,
-      { isAvailableForDelivery: emp?.isAvailableForDelivery ?? req.body.isAvailableForDelivery },
+      {
+        isAvailableForDelivery: emp?.isAvailableForDelivery ?? req.body.isAvailableForDelivery,
+        newlyAssignedCount,
+      },
       'Availability updated'
     );
   })
@@ -224,6 +235,13 @@ router.post(
   asyncHandler(async (req, res) => {
     const order = await OrderModel.findById(req.body.orderId);
     if (!order) throw new AppError('Order not found', 404, 'NOT_FOUND');
+    if (order.orderType !== 'delivery') {
+      throw new AppError(
+        'Delivery partner can only be assigned to delivery orders',
+        400,
+        'INVALID_ORDER_TYPE'
+      );
+    }
     resolveBranchScope(req, String(order.branchId));
 
     const partner = await UserModel.findOne({
@@ -293,9 +311,15 @@ router.patch(
     const { status, otpCode, failureReason } = req.body;
 
     if (status === 'Delivered') {
-      if (!otpCode || otpCode !== delivery.otpCode) {
+      if (delivery.status === 'Delivered' || delivery.otpVerified) {
+        throw new AppError('Delivery has already been completed', 400, 'ALREADY_DELIVERED');
+      }
+      const expectedOtp = String(delivery.otpCode || order.deliveryOtp || '').trim();
+      const providedOtp = String(otpCode || '').trim();
+      if (!providedOtp || !expectedOtp || providedOtp !== expectedOtp) {
         throw new AppError('Invalid delivery confirmation OTP', 400, 'INVALID_OTP');
       }
+      const prevOrderStatus = order.status;
       delivery.otpVerified = true;
       delivery.deliveredAt = new Date();
       order.status = 'Delivered';
@@ -308,11 +332,22 @@ router.patch(
       }
       await OrderStatusHistoryModel.create({
         orderId: order._id,
+        fromStatus: prevOrderStatus,
         toStatus: 'Delivered',
         changedBy: req.user!.userId,
         changedByRole: req.user!.role,
         note: 'Delivered & OTP verified',
       });
+      if (order.customerId) {
+        await createNotification({
+          userId: order.customerId,
+          branchId: order.branchId,
+          type: 'ORDER_DELIVERED',
+          title: `Order ${order.orderNumber} Delivered`,
+          message: 'Your order has been delivered. Enjoy your meal!',
+          link: `/orders/${order._id}`,
+        });
+      }
     } else if (status === 'Out for Delivery' || status === 'Picked Up') {
       if (!['Ready for Pickup', 'Out for Delivery'].includes(order.status)) {
         throw new AppError(

@@ -14,6 +14,8 @@ import {
   ExpenseModel,
   FoodItemModel,
   FoodVariationModel,
+  IFoodItem,
+  IIngredient,
   IngredientModel,
   InventoryModel,
   InvoiceModel,
@@ -396,7 +398,7 @@ export async function seedDatabase(): Promise<{ seeded: boolean; message: string
   }
 
   // 8. 40 Ingredients + Branch Inventory + 8 Suppliers
-  const ingredients = [];
+  const ingredients: IIngredient[] = [];
   for (let i = 0; i < INGREDIENT_NAMES.length; i++) {
     const name = INGREDIENT_NAMES[i];
     const unit = name.includes('Oil') || name.includes('Milk') || name.includes('Cream') || name.includes('Sauce') || name.includes('Vinegar')
@@ -459,14 +461,135 @@ export async function seedDatabase(): Promise<{ seeded: boolean; message: string
     }
   }
 
+  // Helper to resolve realistic ingredients by name
+  const ingByName = (name: string) =>
+    ingredients.find((i) => i.name.toLowerCase() === name.toLowerCase()) || ingredients[0];
+
+  const getRealisticIngredients = (dishName: string, catSlug: string, dietary: string) => {
+    const n = dishName.toLowerCase();
+    if (n.includes('chicken biryani')) {
+      return [
+        { ingredientId: ingByName('Basmati Rice')._id, quantity: 200, unit: 'grams' },
+        { ingredientId: ingByName('Chicken Breast')._id, quantity: 150, unit: 'grams' },
+        { ingredientId: ingByName('Red Onions')._id, quantity: 50, unit: 'grams' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 20, unit: 'ml' },
+        { ingredientId: ingByName('Garam Masala')._id, quantity: 10, unit: 'grams' },
+      ];
+    }
+    if (n.includes('mutton biryani')) {
+      return [
+        { ingredientId: ingByName('Basmati Rice')._id, quantity: 220, unit: 'grams' },
+        { ingredientId: ingByName('Mutton')._id, quantity: 180, unit: 'grams' },
+        { ingredientId: ingByName('Red Onions')._id, quantity: 60, unit: 'grams' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 25, unit: 'ml' },
+        { ingredientId: ingByName('Garam Masala')._id, quantity: 12, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'biryani') {
+      return [
+        { ingredientId: ingByName('Basmati Rice')._id, quantity: 200, unit: 'grams' },
+        { ingredientId: ingByName(dietary === 'egg' ? 'Eggs' : n.includes('paneer') ? 'Paneer' : 'Bell Peppers')._id, quantity: dietary === 'egg' ? 2 : 120, unit: dietary === 'egg' ? 'pieces' : 'grams' },
+        { ingredientId: ingByName('Red Onions')._id, quantity: 50, unit: 'grams' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 20, unit: 'ml' },
+        { ingredientId: ingByName('Garam Masala')._id, quantity: 10, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'pizza') {
+      return [
+        { ingredientId: ingByName('Pizza Dough')._id, quantity: 220, unit: 'grams' },
+        { ingredientId: ingByName('Mozzarella Cheese')._id, quantity: 110, unit: 'grams' },
+        { ingredientId: ingByName('Tomatoes')._id, quantity: 80, unit: 'grams' },
+        { ingredientId: ingByName(n.includes('chicken') ? 'Chicken Breast' : n.includes('paneer') ? 'Paneer' : 'Bell Peppers')._id, quantity: 80, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'burgers') {
+      return [
+        { ingredientId: ingByName('Burger Buns')._id, quantity: 2, unit: 'pieces' },
+        { ingredientId: ingByName(dietary === 'non-veg' ? 'Chicken Breast' : n.includes('paneer') ? 'Paneer' : 'Potatoes')._id, quantity: 120, unit: 'grams' },
+        { ingredientId: ingByName('Cheddar Cheese')._id, quantity: 30, unit: 'grams' },
+        { ingredientId: ingByName('Tomatoes')._id, quantity: 30, unit: 'grams' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 20, unit: 'ml' },
+      ];
+    }
+    if (catSlug === 'beverages') {
+      if (n.includes('lassi') || n.includes('mango')) {
+        return [
+          { ingredientId: ingByName('Yogurt')._id, quantity: 180, unit: 'grams' },
+          { ingredientId: ingByName('Mango Pulp')._id, quantity: 80, unit: 'grams' },
+          { ingredientId: ingByName('Sugar')._id, quantity: 20, unit: 'grams' },
+        ];
+      }
+      if (n.includes('coffee') || n.includes('milkshake')) {
+        return [
+          { ingredientId: ingByName('Whole Milk')._id, quantity: 250, unit: 'ml' },
+          { ingredientId: ingByName('Cocoa Powder')._id, quantity: 15, unit: 'grams' },
+          { ingredientId: ingByName('Sugar')._id, quantity: 20, unit: 'grams' },
+        ];
+      }
+      return [
+        { ingredientId: ingByName('Mint Leaves')._id, quantity: 15, unit: 'grams' },
+        { ingredientId: ingByName('Sugar')._id, quantity: 20, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'desserts') {
+      return [
+        { ingredientId: ingByName(n.includes('brownie') ? 'Cocoa Powder' : n.includes('cheesecake') ? 'Fresh Cream' : 'Whole Milk')._id, quantity: n.includes('brownie') ? 50 : 200, unit: n.includes('brownie') ? 'grams' : 'ml' },
+        { ingredientId: ingByName('Sugar')._id, quantity: 60, unit: 'grams' },
+        { ingredientId: ingByName('Butter')._id, quantity: 30, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'chinese') {
+      return [
+        { ingredientId: ingByName(n.includes('rice') ? 'Basmati Rice' : 'Noodles')._id, quantity: 180, unit: 'grams' },
+        { ingredientId: ingByName(dietary === 'non-veg' ? 'Chicken Breast' : 'Bell Peppers')._id, quantity: 100, unit: 'grams' },
+        { ingredientId: ingByName('Soy Sauce')._id, quantity: 20, unit: 'ml' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 20, unit: 'ml' },
+      ];
+    }
+    if (catSlug === 'soups') {
+      return [
+        { ingredientId: ingByName(n.includes('chicken') ? 'Chicken Breast' : n.includes('corn') ? 'Sweet Corn' : 'Tomatoes')._id, quantity: 120, unit: 'grams' },
+        { ingredientId: ingByName('Fresh Cream')._id, quantity: 25, unit: 'ml' },
+        { ingredientId: ingByName('Ginger Garlic Paste')._id, quantity: 10, unit: 'grams' },
+      ];
+    }
+    if (catSlug === 'south-indian') {
+      return [
+        { ingredientId: ingByName('Basmati Rice')._id, quantity: 140, unit: 'grams' },
+        { ingredientId: ingByName('Lentils (Urad Dal)')._id, quantity: 50, unit: 'grams' },
+        { ingredientId: ingByName(n.includes('masala') ? 'Potatoes' : 'Red Onions')._id, quantity: 80, unit: 'grams' },
+        { ingredientId: ingByName('Cooking Oil')._id, quantity: 15, unit: 'ml' },
+      ];
+    }
+    // Starters, North Indian, Meals
+    const proteinName =
+      dietary === 'non-veg'
+        ? n.includes('mutton')
+          ? 'Mutton'
+          : 'Chicken Breast'
+        : n.includes('paneer')
+          ? 'Paneer'
+          : n.includes('dal')
+            ? 'Black Lentils'
+            : 'Chickpeas';
+    return [
+      { ingredientId: ingByName(proteinName)._id, quantity: 150, unit: 'grams' },
+      { ingredientId: ingByName('Tomatoes')._id, quantity: 60, unit: 'grams' },
+      { ingredientId: ingByName('Red Onions')._id, quantity: 50, unit: 'grams' },
+      { ingredientId: ingByName('Cooking Oil')._id, quantity: 20, unit: 'ml' },
+      { ingredientId: ingByName('Garam Masala')._id, quantity: 10, unit: 'grams' },
+    ];
+  };
+
   // 9. 60 Food Items + Variations + Recipes
-  const foodItems = [];
+  const foodItems: IFoodItem[] = [];
   for (let cIdx = 0; cIdx < categories.length; cIdx++) {
     const cat = categories[cIdx];
     const templates = DISH_TEMPLATES[cat.slug] || [];
     for (let dIdx = 0; dIdx < templates.length; dIdx++) {
       const t = templates[dIdx];
       const slug = `${cat.slug}-${t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      const dishIngredients = getRealisticIngredients(t.name, cat.slug, t.dietary);
       const food = await FoodItemModel.create({
         name: t.name,
         slug,
@@ -478,11 +601,10 @@ export async function seedDatabase(): Promise<{ seeded: boolean; message: string
         sellingPriceMinor: t.price,
         dietaryType: t.dietary,
         spiceLevels: ['mild', 'medium', 'hot'],
-        ingredientsList: [
-          ingredients[(cIdx * 3) % ingredients.length].name,
-          ingredients[(cIdx * 3 + 5) % ingredients.length].name,
-          ingredients[(cIdx * 3 + 12) % ingredients.length].name,
-        ],
+        ingredientsList: dishIngredients.map((di) => {
+          const found = ingredients.find((ing) => String(ing._id) === String(di.ingredientId));
+          return found ? found.name : 'Spices';
+        }),
         allergens: t.dietary === 'veg' ? ['Dairy'] : [],
         nutrition: { calories: 380 + dIdx * 45, proteinGrams: 16 + dIdx * 3, carbsGrams: 42, fatGrams: 14 },
         prepTimeMinutes: 15 + (dIdx % 4) * 5,
@@ -516,15 +638,70 @@ export async function seedDatabase(): Promise<{ seeded: boolean; message: string
         },
       ]);
 
-      // Recipe mapping for every food item
-      await RecipeModel.create({
-        foodItemId: food._id,
-        ingredients: [
-          { ingredientId: ingredients[(cIdx * 3) % ingredients.length]._id, quantity: 100 },
-          { ingredientId: ingredients[(cIdx * 3 + 5) % ingredients.length]._id, quantity: 50 },
-          { ingredientId: ingredients[(cIdx * 3 + 12) % ingredients.length]._id, quantity: 15 },
-        ],
-      });
+      // Skip base recipe on combos (combos aggregate included dishes via comboItems below)
+      if (cat.slug !== 'combos') {
+        await RecipeModel.create({
+          foodItemId: food._id,
+          ingredients: dishIngredients,
+        });
+      }
+    }
+  }
+
+  // Link combo meals to their constituent dishes
+  const findFood = (partialName: string) =>
+    foodItems.find((f) => f.name.toLowerCase().includes(partialName.toLowerCase()));
+  const comboLinks: Array<{ combo: string; parts: Array<{ name: string; qty: number }> }> = [
+    {
+      combo: 'Biryani & Kebab Feast Combo',
+      parts: [
+        { name: 'Hyderabadi Chicken Dum Biryani', qty: 1 },
+        { name: 'Chicken Tikka Angara', qty: 1 },
+      ],
+    },
+    {
+      combo: 'Pizza, Fries & Mojito Combo',
+      parts: [
+        { name: 'Margherita Artisan Pizza', qty: 1 },
+        { name: 'Virgin Mint Mojito', qty: 1 },
+      ],
+    },
+    {
+      combo: 'Butter Chicken + 2 Naan + Lassi',
+      parts: [
+        { name: 'Butter Chicken Masala', qty: 1 },
+        { name: 'Mango Kesariya Lassi', qty: 1 },
+      ],
+    },
+    {
+      combo: 'Chinese Wok Duo Combo',
+      parts: [
+        { name: 'Veg Hakka Noodles', qty: 1 },
+        { name: 'Schezwan Burnt Garlic Fried Rice', qty: 1 },
+      ],
+    },
+    {
+      combo: 'Family Weekend Party Box',
+      parts: [
+        { name: 'Hyderabadi Chicken Dum Biryani', qty: 2 },
+        { name: 'Paneer Tikka Shashlik', qty: 1 },
+        { name: 'Warm Gulab Jamun', qty: 2 },
+      ],
+    },
+  ];
+  for (const cl of comboLinks) {
+    const comboDoc = findFood(cl.combo);
+    if (comboDoc) {
+      const items = cl.parts
+        .map((p) => {
+          const target = findFood(p.name);
+          return target ? { foodItemId: target._id, quantity: p.qty } : null;
+        })
+        .filter((x): x is { foodItemId: typeof comboDoc._id; quantity: number } => Boolean(x));
+      if (items.length > 0) {
+        comboDoc.comboItems = items;
+        await comboDoc.save();
+      }
     }
   }
 

@@ -3,7 +3,7 @@ import Razorpay from 'razorpay';
 import { env } from '../config/env';
 
 let razorpayClient: Razorpay | null = null;
-if (env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+if (env.NODE_ENV !== 'test' && env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
   razorpayClient = new Razorpay({
     key_id: env.RAZORPAY_KEY_ID,
     key_secret: env.RAZORPAY_KEY_SECRET,

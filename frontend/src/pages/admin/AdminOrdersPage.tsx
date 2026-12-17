@@ -216,7 +216,7 @@ export function AdminOrdersPage() {
                     </span>
                   </td>
                   <td className="p-3.5">
-                    {o.orderType === 'delivery' && (
+                    {o.orderType === 'delivery' ? (
                       <select
                         value={o.assignedDeliveryPartnerId?._id || ''}
                         onChange={(e) =>
@@ -226,12 +226,16 @@ export function AdminOrdersPage() {
                         className="rounded-lg border border-gray-200 p-1.5 text-[11px]"
                       >
                         <option value="">Assign Rider</option>
-                        {employees.map((emp: { userId: { _id: string; name: string } }) => (
-                          <option key={emp.userId._id} value={emp.userId._id}>
-                            {emp.userId.name}
-                          </option>
-                        ))}
+                        {employees.map((emp: { userId?: { _id: string; name: string } }) =>
+                          emp.userId?._id ? (
+                            <option key={emp.userId._id} value={emp.userId._id}>
+                              {emp.userId.name}
+                            </option>
+                          ) : null
+                        )}
                       </select>
+                    ) : (
+                      <span className="text-[11px] text-gray-400 italic">Not Applicable ({o.orderType})</span>
                     )}
                   </td>
                   <td className="p-3.5">
@@ -250,6 +254,27 @@ export function AdminOrdersPage() {
                           className="px-2.5 py-1 rounded-lg bg-[#EA580C] text-white font-semibold"
                         >
                           Prepare
+                        </button>
+                      )}
+                      {o.status === 'Preparing' && (
+                        <button
+                          onClick={() => statusMut.mutate({ id: o._id, status: 'Ready for Pickup' })}
+                          className="px-2.5 py-1 rounded-lg bg-purple-600 text-white font-semibold"
+                        >
+                          Ready
+                        </button>
+                      )}
+                      {o.status === 'Ready for Pickup' && (
+                        <button
+                          onClick={() =>
+                            statusMut.mutate({
+                              id: o._id,
+                              status: o.orderType === 'delivery' ? 'Out for Delivery' : 'Delivered',
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold"
+                        >
+                          {o.orderType === 'delivery' ? 'Out for Delivery' : 'Complete'}
                         </button>
                       )}
                       {o.paymentStatus === 'Paid' && (

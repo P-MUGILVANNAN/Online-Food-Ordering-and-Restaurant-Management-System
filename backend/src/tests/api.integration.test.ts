@@ -103,7 +103,10 @@ describe('Online Food Ordering & Restaurant Management System - Full Integration
     const foodsRes = await request(app).get('/api/v1/foods?search=Biryani&dietaryType=non-veg');
     expect(foodsRes.status).toBe(200);
     expect(foodsRes.body.data.length).toBeGreaterThan(0);
-    testFoodId = foodsRes.body.data[0]._id;
+    const nonCombo = foodsRes.body.data.find(
+      (f: { name: string }) => !f.name.toLowerCase().includes('combo')
+    );
+    testFoodId = (nonCombo || foodsRes.body.data[0])._id;
 
     // Add to cart
     const addRes = await request(app)
@@ -378,6 +381,19 @@ describe('Online Food Ordering & Restaurant Management System - Full Integration
     expect(billRes.status).toBe(200);
     expect(billRes.body.data.orders.length).toBeGreaterThanOrEqual(1);
     expect(billRes.body.data.grandTotalMinor).toBeGreaterThan(0);
+
+    const sessionId = startRes.body.data.session._id;
+    const splitRes = await request(app)
+      .post(`/api/v1/dine-in/session/${sessionId}/split-bill`)
+      .set('Authorization', `Bearer ${branch1AdminToken}`)
+      .send({ splitCount: 3 });
+    expect(splitRes.status).toBe(200);
+    expect(splitRes.body.data.shares).toHaveLength(3);
+    const sumShares = splitRes.body.data.shares.reduce(
+      (s: number, x: { amountMinor: number }) => s + x.amountMinor,
+      0
+    );
+    expect(sumShares).toBe(splitRes.body.data.grandTotalMinor);
   });
 
   it('processes refunds safely and rejects over-refunds', async () => {
@@ -409,6 +425,12 @@ describe('Online Food Ordering & Restaurant Management System - Full Integration
       .set('Authorization', `Bearer ${superAdminToken}`);
     expect(csv.status).toBe(200);
     expect(csv.headers['content-type']).toContain('text/csv');
+
+    const pdf = await request(app)
+      .get('/api/v1/reports/export-pdf')
+      .set('Authorization', `Bearer ${superAdminToken}`);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers['content-type']).toContain('application/pdf');
 
     const forecast = await request(app)
       .get('/api/v1/analytics/forecast')
@@ -455,5 +477,48 @@ describe('Online Food Ordering & Restaurant Management System - Full Integration
       .send({ isAvailableForDelivery: false });
     expect(availToggle.status).toBe(200);
     expect(availToggle.body.data.isAvailableForDelivery).toBe(false);
+  });
+
+  it('calculates recipe quantities, unit conversions, combo aggregation, and missing recipes', async () => {
+    // 1. Single dish with 10 servings -> >= 1000g converts to kg
+    const calc10 = await request(app)
+      .get(`/api/v1/recipes/calculate?foodItemId=${testFoodId}&servings=10&branchId=${branch1Id}`)
+      .set('Authorization', `Bearer ${branch1AdminToken}`);
+    expect(calc10.status).toBe(200);
+    expect(calc10.body.data.recipeConfigured).toBe(true);
+    expect(calc10.body.data.items.length).toBeGreaterThan(0);
+
+    // 2. Huge servings triggers insufficient stock warning
+    const calcHuge = await request(app)
+      .get(`/api/v1/recipes/calculate?foodItemId=${testFoodId}&servings=5000&branchId=${branch1Id}`)
+      .set('Authorization', `Bearer ${branch1AdminToken}`);
+    expect(calcHuge.status).toBe(200);
+    expect(calcHuge.body.data.hasInsufficientStock).toBe(true);
+
+    // 3. Combo meal aggregates constituent dish recipes
+    const comboFood = await FoodItemModel.findOne({ comboItems: { $exists: true, $ne: [] } });
+    if (comboFood) {
+      const calcCombo = await request(app)
+        .get(`/api/v1/recipes/calculate?foodItemId=${String(comboFood._id)}&servings=2&branchId=${branch1Id}`)
+        .set('Authorization', `Bearer ${branch1AdminToken}`);
+      expect(calcCombo.status).toBe(200);
+      expect(calcCombo.body.data.isCombo).toBe(true);
+      expect(calcCombo.body.data.recipeConfigured).toBe(true);
+    }
+
+    // 4. Delete recipe and confirm calculator reports recipeConfigured: false (no fake data)
+    const rec = await RecipeModel.findOne({ foodItemId: testFoodId });
+    expect(rec).toBeTruthy();
+    const delRes = await request(app)
+      .delete(`/api/v1/recipes/${String(rec!._id)}`)
+      .set('Authorization', `Bearer ${branch1AdminToken}`);
+    expect(delRes.status).toBe(200);
+
+    const calcMissing = await request(app)
+      .get(`/api/v1/recipes/calculate?foodItemId=${testFoodId}&servings=1&branchId=${branch1Id}`)
+      .set('Authorization', `Bearer ${branch1AdminToken}`);
+    expect(calcMissing.status).toBe(200);
+    expect(calcMissing.body.data.recipeConfigured).toBe(false);
+    expect(calcMissing.body.data.items).toHaveLength(0);
   });
 });

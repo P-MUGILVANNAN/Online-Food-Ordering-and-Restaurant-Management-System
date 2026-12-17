@@ -198,11 +198,11 @@ export function DeliveryActiveDeliveriesPage() {
                         updateMut.mutate({
                           id: d._id,
                           status: 'Delivered',
-                          otpCode: otpInputs[d._id],
+                          otpCode: (otpInputs[d._id] || '').trim(),
                         })
                       }
-                      disabled={updateMut.isPending}
-                      className="px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shrink-0"
+                      disabled={updateMut.isPending || !(otpInputs[d._id] || '').trim()}
+                      className="px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1 shrink-0 disabled:opacity-50"
                     >
                       <CheckCircle2 className="w-4 h-4" /> Confirm Delivery
                     </button>

@@ -46,9 +46,30 @@ export function initSocketServer(httpServer: HttpServer): Server {
       }
     }
 
-    socket.on('join:order', (orderId: string) => {
-      if (typeof orderId === 'string' && orderId.length > 0) {
+    socket.on('join:order', async (orderId: string) => {
+      if (typeof orderId !== 'string' || orderId.length === 0 || !user) return;
+      if (user.role === 'super_admin') {
         socket.join(`order:${orderId}`);
+        return;
+      }
+      try {
+        const { OrderModel } = await import('../models');
+        const order = await OrderModel.findById(orderId)
+          .select('customerId branchId assignedDeliveryPartnerId')
+          .lean();
+        if (!order) return;
+        const isOwner =
+          (user.role === 'customer' && String(order.customerId) === user.userId) ||
+          (user.role === 'delivery_partner' &&
+            String(order.assignedDeliveryPartnerId) === user.userId) ||
+          (['branch_admin', 'kitchen_staff', 'waiter', 'cashier'].includes(user.role) &&
+            user.branchId &&
+            String(order.branchId) === user.branchId);
+        if (isOwner) {
+          socket.join(`order:${orderId}`);
+        }
+      } catch {
+        // Ignore invalid orderId format
       }
     });
 
@@ -59,7 +80,12 @@ export function initSocketServer(httpServer: HttpServer): Server {
     });
 
     socket.on('join:branch', (branchId: string) => {
-      if (typeof branchId === 'string' && branchId.length > 0) {
+      if (typeof branchId !== 'string' || branchId.length === 0 || !user) return;
+      const isStaff = ['super_admin', 'branch_admin', 'kitchen_staff', 'waiter', 'cashier'].includes(
+        user.role
+      );
+      if (!isStaff) return;
+      if (user.role === 'super_admin' || (user.branchId && user.branchId === branchId)) {
         socket.join(`branch:${branchId}`);
         socket.join(`kitchen:${branchId}`);
       }

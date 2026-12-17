@@ -13,7 +13,9 @@ export interface IEmployee extends Document {
     | 'Delivery Partner';
   joiningDate: Date;
   salaryMinor: number;
-  status: 'Active' | 'On Leave' | 'Terminated';
+  shiftStart?: string;
+  shiftEnd?: string;
+  status: 'Active' | 'On Leave' | 'Inactive' | 'Terminated';
   isAvailableForDelivery: boolean;
   vehicleNumber?: string;
   emergencyContact?: string;
@@ -41,7 +43,9 @@ const employeeSchema = new Schema<IEmployee>(
     },
     joiningDate: { type: Date, default: Date.now },
     salaryMinor: { type: Number, default: 0, min: 0 },
-    status: { type: String, enum: ['Active', 'On Leave', 'Terminated'], default: 'Active' },
+    shiftStart: { type: String, default: '09:00' },
+    shiftEnd: { type: String, default: '18:00' },
+    status: { type: String, enum: ['Active', 'On Leave', 'Inactive', 'Terminated'], default: 'Active' },
     isAvailableForDelivery: { type: Boolean, default: true },
     vehicleNumber: { type: String },
     emergencyContact: { type: String },

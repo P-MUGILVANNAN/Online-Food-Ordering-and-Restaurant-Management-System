@@ -61,7 +61,8 @@ const branchSchema = z.object({
   minOrderAmountMinor: z.number().int().min(0).default(14900),
   packagingChargeMinor: z.number().int().min(0).default(2000),
   taxRatePercent: z.number().min(0).max(50).default(5),
-  managerId: z.string().optional(),
+  managerId: z.string().optional().transform((v) => (v && v.trim() !== '' ? v : undefined)),
+  managerName: z.string().optional(),
   isActive: z.boolean().default(true),
   isTemporarilyClosed: z.boolean().default(false),
 });

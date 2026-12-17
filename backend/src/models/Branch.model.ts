@@ -25,6 +25,7 @@ export interface IBranch extends Document {
   packagingChargeMinor: number;
   taxRatePercent: number;
   managerId?: mongoose.Types.ObjectId;
+  managerName?: string;
   isActive: boolean;
   isTemporarilyClosed: boolean;
   isDeleted: boolean;
@@ -58,6 +59,7 @@ const branchSchema = new Schema<IBranch>(
     packagingChargeMinor: { type: Number, default: 2000, min: 0 },
     taxRatePercent: { type: Number, default: 5, min: 0, max: 50 },
     managerId: { type: Schema.Types.ObjectId, ref: 'User' },
+    managerName: { type: String, trim: true },
     isActive: { type: Boolean, default: true, index: true },
     isTemporarilyClosed: { type: Boolean, default: false },
     isDeleted: { type: Boolean, default: false, index: true },

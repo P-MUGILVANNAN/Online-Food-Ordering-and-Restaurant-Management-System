@@ -1,6 +1,7 @@
 import { Router } from 'express';
+import QRCode from 'qrcode';
 import { z } from 'zod';
-import { OrderModel, PaymentModel, RefundModel } from '../models';
+import { CartModel, OrderModel, PaymentModel, RefundModel, UserModel } from '../models';
 import { authenticate, authorizeRoles, resolveBranchScope } from '../middleware/auth.middleware';
 import { validate } from '../middleware/validate.middleware';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -12,6 +13,7 @@ import {
   verifyWebhookSignature,
 } from '../services/payment.service';
 import { createNotification } from '../services/notification.service';
+import { autoAssignAvailableDeliveryPartner } from '../services/order.service';
 import { emitOrderUpdate } from '../sockets';
 
 const router = Router();
@@ -35,12 +37,21 @@ router.post(
       receipt: order.orderNumber,
     });
 
+    const upiUri = `upi://pay?pa=spicecraft@okicici&pn=SpiceCraft%20Kitchen&am=${(
+      order.totalMinor / 100
+    ).toFixed(2)}&cu=INR&tn=${encodeURIComponent(order.orderNumber)}`;
+    const upiQrDataUrl = await QRCode.toDataURL(upiUri);
+
     await PaymentModel.updateOne(
       { orderId: order._id },
       { $set: { gatewayOrderId: gatewayOrder.gatewayOrderId } }
     );
 
-    return sendSuccess(res, gatewayOrder, 'Payment order initialized');
+    return sendSuccess(
+      res,
+      { ...gatewayOrder, upiQrDataUrl, upiId: 'spicecraft@okicici' },
+      'Payment order initialized'
+    );
   })
 );
 
@@ -59,6 +70,12 @@ router.post(
     const { orderId, gatewayOrderId, gatewayPaymentId, gatewaySignature } = req.body;
     const order = await OrderModel.findById(orderId);
     if (!order) throw new AppError('Order not found', 404, 'NOT_FOUND');
+    if (
+      req.user!.role === 'customer' &&
+      String(order.customerId) !== req.user!.userId
+    ) {
+      throw new AppError('Unauthorized to verify payment for this order', 403, 'FORBIDDEN');
+    }
 
     const isValid = verifyRazorpaySignature({
       gatewayOrderId,
@@ -92,9 +109,15 @@ router.post(
 
     order.paymentStatus = 'Paid';
     await order.save();
+    await autoAssignAvailableDeliveryPartner(order);
     emitOrderUpdate(order, 'order:updated', order);
+    emitOrderUpdate(order, 'order:created', order);
 
     if (order.customerId) {
+      await CartModel.updateOne(
+        { userId: order.customerId },
+        { $set: { items: [], couponCode: undefined } }
+      );
       await createNotification({
         userId: order.customerId,
         branchId: order.branchId,
@@ -102,6 +125,22 @@ router.post(
         title: `Payment Confirmed for ${order.orderNumber}`,
         message: 'Your payment has been verified successfully.',
         link: `/orders/${order._id}`,
+      });
+    }
+
+    const branchStaff = await UserModel.find({
+      branchId: order.branchId,
+      role: { $in: ['branch_admin', 'kitchen_staff'] },
+      isActive: true,
+    }).select('_id');
+    for (const staff of branchStaff) {
+      await createNotification({
+        userId: staff._id as never,
+        branchId: order.branchId,
+        type: 'ORDER_PLACED',
+        title: `New Paid Order ${order.orderNumber}`,
+        message: `New ${order.orderType} order received (${order.items.length} items).`,
+        link: `/admin/orders`,
       });
     }
 
@@ -203,9 +242,16 @@ router.post(
       throw new AppError('Only paid orders can be refunded', 400, 'NOT_REFUNDABLE');
     }
 
-    const refundAmount = req.body.amountMinor || payment.amountMinor;
-    if (refundAmount > payment.amountMinor) {
-      throw new AppError('Refund amount exceeds paid amount', 400, 'INVALID_REFUND_AMOUNT');
+    const existingRefunds = await RefundModel.find({
+      paymentId: payment._id,
+      status: 'Refunded',
+    }).lean();
+    const alreadyRefundedMinor = existingRefunds.reduce((sum, r) => sum + r.amountMinor, 0);
+    const remainingRefundableMinor = payment.amountMinor - alreadyRefundedMinor;
+
+    const refundAmount = req.body.amountMinor || remainingRefundableMinor;
+    if (refundAmount <= 0 || refundAmount > remainingRefundableMinor) {
+      throw new AppError('Refund amount exceeds remaining refundable amount', 400, 'INVALID_REFUND_AMOUNT');
     }
 
     const refund = await RefundModel.create({
@@ -220,7 +266,7 @@ router.post(
       processedAt: new Date(),
     });
 
-    const isFull = refundAmount === payment.amountMinor;
+    const isFull = alreadyRefundedMinor + refundAmount >= payment.amountMinor;
     payment.status = isFull ? 'Refunded' : 'Partially Refunded';
     await payment.save();
 

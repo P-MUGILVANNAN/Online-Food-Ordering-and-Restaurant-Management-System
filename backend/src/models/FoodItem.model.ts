@@ -21,6 +21,7 @@ export interface IFoodItem extends Document {
   };
   prepTimeMinutes: number;
   addonIds: mongoose.Types.ObjectId[];
+  comboItems?: { foodItemId: mongoose.Types.ObjectId; quantity: number }[];
   isAvailable: boolean;
   isFeatured: boolean;
   isBestSeller: boolean;
@@ -65,6 +66,12 @@ const foodItemSchema = new Schema<IFoodItem>(
     },
     prepTimeMinutes: { type: Number, default: 20, min: 1 },
     addonIds: [{ type: Schema.Types.ObjectId, ref: 'Addon' }],
+    comboItems: [
+      {
+        foodItemId: { type: Schema.Types.ObjectId, ref: 'FoodItem', required: true },
+        quantity: { type: Number, required: true, min: 1, default: 1 },
+      },
+    ],
     isAvailable: { type: Boolean, default: true, index: true },
     isFeatured: { type: Boolean, default: false, index: true },
     isBestSeller: { type: Boolean, default: false, index: true },

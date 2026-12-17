@@ -5,8 +5,32 @@ import { CheckCircle2, ShieldCheck, XCircle } from 'lucide-react';
 import { api } from '../../services/api';
 import { Order } from '../../types';
 import { formatCurrency } from '../../utils/format';
-import { useAppDispatch } from '../../store';
+import { useAppDispatch, useAppSelector } from '../../store';
+import { setCartItemCount } from '../../store/cartSlice';
 import { addToast } from '../../store/toastSlice';
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => {
+      open: () => void;
+      on: (event: string, cb: (resp: unknown) => void) => void;
+    };
+  }
+}
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 export function PaymentGatewayPage() {
   const { orderId } = useParams();
@@ -14,10 +38,20 @@ export function PaymentGatewayPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const queryClient = useQueryClient();
+  const { user } = useAppSelector((s) => s.auth);
 
   const state = (location.state || {}) as {
     order?: Order;
-    gatewayOrder?: { gatewayOrderId: string; amountMinor: number; mode: string };
+    paymentMethod?: 'razorpay' | 'upi' | 'card';
+    gatewayOrder?: {
+      gatewayOrderId: string;
+      amountMinor: number;
+      currency?: string;
+      mode: string;
+      keyId?: string;
+      upiQrDataUrl?: string;
+      upiId?: string;
+    };
   };
 
   // Fetch order from backend if state is missing (e.g. after page refresh)
@@ -29,20 +63,94 @@ export function PaymentGatewayPage() {
 
   const order: Order | undefined = state.order || fetchedOrderData?.order;
   const resolvedOrderId = order?._id || orderId || '';
+  const activeMethod = state.paymentMethod || (order?.paymentMethod as 'razorpay' | 'upi' | 'card' | undefined) || 'razorpay';
 
   const [status, setStatus] = useState<'pending' | 'success' | 'failed'>('pending');
   const [processing, setProcessing] = useState(false);
+  const [cardForm, setCardForm] = useState({
+    name: '',
+    number: '',
+    expiry: '',
+    cvv: '',
+  });
 
-  const handleSimulateSuccess = async () => {
+  const handlePayNow = async () => {
     if (!resolvedOrderId) return;
     setProcessing(true);
     try {
-      let gwOrderId = state.gatewayOrder?.gatewayOrderId;
-      if (!gwOrderId) {
+      let gw = state.gatewayOrder;
+      if (!gw?.gatewayOrderId) {
         const gwRes = await api.post('/payments/create-order', { orderId: resolvedOrderId });
-        gwOrderId = gwRes.data.data.gatewayOrderId;
+        gw = gwRes.data.data;
       }
 
+      if (!gw) throw new Error('Unable to initialize payment order');
+
+      if (gw.mode === 'razorpay_test' && gw.keyId) {
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !window.Razorpay) {
+          dispatch(addToast({ type: 'error', message: 'Failed to load Razorpay Checkout SDK' }));
+          setProcessing(false);
+          return;
+        }
+
+        const rzp = new window.Razorpay({
+          key: gw.keyId,
+          amount: gw.amountMinor,
+          currency: gw.currency || 'INR',
+          name: 'SpiceCraft Kitchen',
+          description: `Payment for ${order?.orderNumber || resolvedOrderId}`,
+          order_id: gw.gatewayOrderId,
+          prefill: {
+            name: user?.name || '',
+            email: user?.email || '',
+            contact: user?.phone || '',
+          },
+          theme: { color: '#EA580C' },
+          handler: async (response: {
+            razorpay_order_id: string;
+            razorpay_payment_id: string;
+            razorpay_signature: string;
+          }) => {
+            try {
+              await api.post('/payments/verify', {
+                orderId: resolvedOrderId,
+                gatewayOrderId: response.razorpay_order_id,
+                gatewayPaymentId: response.razorpay_payment_id,
+                gatewaySignature: response.razorpay_signature,
+              });
+              dispatch(setCartItemCount(0));
+              await queryClient.invalidateQueries({ queryKey: ['cart'] });
+              await queryClient.invalidateQueries({ queryKey: ['order', resolvedOrderId] });
+              await queryClient.invalidateQueries({ queryKey: ['orders'] });
+              setStatus('success');
+              dispatch(addToast({ type: 'success', message: 'Payment verified!' }));
+            } catch {
+              setStatus('failed');
+              dispatch(addToast({ type: 'error', message: 'Payment signature verification failed' }));
+            } finally {
+              setProcessing(false);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              setProcessing(false);
+            },
+          },
+        });
+
+        rzp.on('payment.failed', () => {
+          setStatus('failed');
+          setProcessing(false);
+          dispatch(addToast({ type: 'error', message: 'Razorpay payment failed' }));
+        });
+
+        rzp.open();
+        return;
+      }
+
+      // Simulated test-mode fallback when Razorpay keys are not configured
+      const gwOrderId = gw.gatewayOrderId;
       const payId = `pay_test_${Date.now()}`;
       let sigHex = '';
       if (window.crypto?.subtle) {
@@ -71,6 +179,8 @@ export function PaymentGatewayPage() {
         gatewaySignature: sigHex,
       });
 
+      dispatch(setCartItemCount(0));
+      await queryClient.invalidateQueries({ queryKey: ['cart'] });
       await queryClient.invalidateQueries({ queryKey: ['order', resolvedOrderId] });
       await queryClient.invalidateQueries({ queryKey: ['orders'] });
       setStatus('success');
@@ -79,7 +189,9 @@ export function PaymentGatewayPage() {
       setStatus('failed');
       dispatch(addToast({ type: 'error', message: 'Payment verification failed' }));
     } finally {
-      setProcessing(false);
+      if (state.gatewayOrder?.mode !== 'razorpay_test') {
+        setProcessing(false);
+      }
     }
   };
 
@@ -98,6 +210,69 @@ export function PaymentGatewayPage() {
             <div className="text-3xl font-extrabold text-[#1F2937]">
               {formatCurrency(order?.totalMinor || state.gatewayOrder?.amountMinor || 0)}
             </div>
+
+            {activeMethod === 'upi' && state.gatewayOrder?.upiQrDataUrl && (
+              <div className="bg-orange-50/70 border border-orange-200 rounded-2xl p-4 space-y-2">
+                <p className="text-xs font-bold text-[#1F2937]">Scan UPI QR to Pay</p>
+                <img
+                  src={state.gatewayOrder.upiQrDataUrl}
+                  alt="UPI Payment QR"
+                  className="w-44 h-44 mx-auto rounded-xl bg-white p-2 border border-orange-100"
+                />
+                <p className="text-xs text-gray-600">
+                  UPI ID: <code className="font-mono font-bold text-[#EA580C]">{state.gatewayOrder.upiId || 'spicecraft@okicici'}</code>
+                </p>
+              </div>
+            )}
+
+            {activeMethod === 'card' && (
+              <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 text-left space-y-2.5">
+                <p className="text-xs font-bold text-[#1F2937]">Card Details (Test Mode — Not Stored)</p>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Cardholder Name</label>
+                  <input
+                    value={cardForm.name}
+                    onChange={(e) => setCardForm({ ...cardForm, name: e.target.value })}
+                    placeholder="Aarav Mehta"
+                    className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Card Number</label>
+                  <input
+                    value={cardForm.number}
+                    onChange={(e) => setCardForm({ ...cardForm, number: e.target.value })}
+                    placeholder="4111 1111 1111 1111"
+                    maxLength={19}
+                    className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-600 block mb-1">Expiry (MM/YY)</label>
+                    <input
+                      value={cardForm.expiry}
+                      onChange={(e) => setCardForm({ ...cardForm, expiry: e.target.value })}
+                      placeholder="12/28"
+                      maxLength={5}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-600 block mb-1">CVV</label>
+                    <input
+                      type="password"
+                      value={cardForm.cvv}
+                      onChange={(e) => setCardForm({ ...cardForm, cvv: e.target.value })}
+                      placeholder="123"
+                      maxLength={4}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             <p className="text-xs text-amber-700 bg-amber-50 p-3 rounded-xl">
               Razorpay Test Mode Simulation — no real money is charged. Signature is verified
               cryptographically on the backend.
@@ -105,10 +280,14 @@ export function PaymentGatewayPage() {
             <div className="flex flex-col gap-3 pt-2">
               <button
                 disabled={processing}
-                onClick={handleSimulateSuccess}
+                onClick={handlePayNow}
                 className="w-full py-3 rounded-xl bg-[#16A34A] hover:bg-emerald-700 text-white font-bold text-sm"
               >
-                {processing ? 'Verifying...' : 'Complete Test Payment'}
+                {processing
+                  ? 'Processing...'
+                  : state.gatewayOrder?.mode === 'razorpay_test'
+                    ? 'Pay with Razorpay'
+                    : 'Complete Test Payment'}
               </button>
               <button
                 disabled={processing}

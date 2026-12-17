@@ -73,6 +73,7 @@ export function CrmShell({
     } catch {
       // ignore
     }
+    queryClient.clear();
     dispatch(logout());
     navigate('/login');
   };
@@ -134,10 +135,10 @@ export function CrmShell({
   const unreadCount = notifData?.unreadCount || 0;
 
   return (
-    <div className="min-h-screen flex bg-gray-50 text-[#1F2937] overflow-x-hidden">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex bg-gray-50 text-[#1F2937] overflow-x-hidden">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 bg-[#1F2937] text-white transition-all duration-200 ${
+        className={`hidden lg:flex flex-col shrink-0 h-full bg-[#1F2937] text-white transition-all duration-200 ${
           desktopCollapsed ? 'w-20' : 'w-64'
         }`}
       >
@@ -214,7 +215,7 @@ export function CrmShell({
       )}
 
       {/* Main Column */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-y-auto">
         {/* Top Navbar */}
         <header className="sticky top-0 z-30 h-16 bg-white border-b border-gray-200 px-3 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">

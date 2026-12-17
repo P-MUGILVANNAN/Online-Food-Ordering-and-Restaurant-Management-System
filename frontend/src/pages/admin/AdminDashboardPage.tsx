@@ -25,17 +25,18 @@ const PIE_COLORS = ['#EA580C', '#F59E0B', '#16A34A', '#3B82F6', '#8B5CF6', '#EF4
 
 export function AdminDashboardPage() {
   const { user } = useAppSelector((s) => s.auth);
+  const userKey = user?.id || user?._id || 'anon';
   const [branchId, setBranchId] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
 
   const { data: branches = [] } = useQuery<Branch[]>({
-    queryKey: ['branches'],
+    queryKey: ['branches', userKey],
     queryFn: async () => (await api.get('/branches')).data.data,
   });
 
   const { data, isLoading } = useQuery({
-    queryKey: ['admin-dashboard', branchId, startDate, endDate],
+    queryKey: ['admin-dashboard', userKey, branchId, startDate, endDate],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (branchId) params.set('branchId', branchId);
@@ -47,13 +48,13 @@ export function AdminDashboardPage() {
   });
 
   const { data: forecast } = useQuery({
-    queryKey: ['admin-forecast', branchId],
+    queryKey: ['admin-forecast', userKey, branchId],
     queryFn: async () =>
       (await api.get(`/analytics/forecast${branchId ? `?branchId=${branchId}` : ''}`)).data.data,
   });
 
   const { data: alerts } = useQuery({
-    queryKey: ['admin-inv-alerts', branchId],
+    queryKey: ['admin-inv-alerts', userKey, branchId],
     queryFn: async () =>
       (await api.get(`/analytics/inventory-alerts${branchId ? `?branchId=${branchId}` : ''}`)).data
         .data,

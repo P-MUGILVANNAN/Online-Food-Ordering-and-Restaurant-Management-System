@@ -371,6 +371,17 @@ router.get(
     const filter: Record<string, unknown> = {};
     if (branchScope) filter.branchId = branchScope;
 
+    if (req.query.startDate || req.query.endDate) {
+      const dateQuery: Record<string, Date> = {};
+      if (req.query.startDate) dateQuery.$gte = new Date(String(req.query.startDate));
+      if (req.query.endDate) {
+        const end = new Date(String(req.query.endDate));
+        end.setHours(23, 59, 59, 999);
+        dateQuery.$lte = end;
+      }
+      filter.createdAt = dateQuery;
+    }
+
     const orders = await OrderModel.find(filter).sort({ createdAt: -1 }).limit(500).lean();
     const header = 'OrderNumber,OrderType,Status,PaymentStatus,TotalINR,CreatedAt\n';
     const rows = orders
@@ -383,6 +394,62 @@ router.get(
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="orders-report.csv"');
     return res.send(header + rows);
+  })
+);
+
+router.get(
+  '/reports/export-pdf',
+  authenticate,
+  authorizeRoles('super_admin', 'branch_admin'),
+  asyncHandler(async (req, res) => {
+    const PDFDocument = (await import('pdfkit')).default;
+    const branchScope = resolveBranchScope(req, req.query.branchId as string | undefined);
+    const filter: Record<string, unknown> = {
+      status: { $nin: ['Cancelled', 'Rejected', 'Refund Initiated'] },
+      paymentStatus: { $nin: ['Refunded'] },
+    };
+    if (branchScope) filter.branchId = branchScope;
+    if (req.query.startDate || req.query.endDate) {
+      const dateQuery: Record<string, Date> = {};
+      if (req.query.startDate) dateQuery.$gte = new Date(String(req.query.startDate));
+      if (req.query.endDate) {
+        const end = new Date(String(req.query.endDate));
+        end.setHours(23, 59, 59, 999);
+        dateQuery.$lte = end;
+      }
+      filter.createdAt = dateQuery;
+    }
+
+    const orders = await OrderModel.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+    const totalRevenueMinor = orders.reduce((s, o) => s + o.totalMinor, 0);
+
+    const doc = new PDFDocument({ margin: 40, size: 'A4' });
+    const chunks: Buffer[] = [];
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const pdfPromise = new Promise<Buffer>((resolve) => {
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+    });
+
+    doc.fontSize(18).text('SpiceCraft Kitchen — Financial & Sales Report', { align: 'center' });
+    doc.moveDown(0.5);
+    doc.fontSize(10).text(`Generated: ${new Date().toISOString()}`);
+    doc.text(`Total Orders Included: ${orders.length}`);
+    doc.text(`Gross Revenue: INR ${(totalRevenueMinor / 100).toFixed(2)}`);
+    doc.moveDown(1);
+
+    orders.slice(0, 40).forEach((o, idx) => {
+      doc
+        .fontSize(9)
+        .text(
+          `${idx + 1}. ${o.orderNumber} | ${o.orderType} | ${o.status} | ${o.paymentStatus} | INR ${(o.totalMinor / 100).toFixed(2)}`
+        );
+    });
+    doc.end();
+
+    const buffer = await pdfPromise;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="financial-report.pdf"');
+    return res.send(buffer);
   })
 );
 

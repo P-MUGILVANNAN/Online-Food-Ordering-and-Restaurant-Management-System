@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
-import { NotificationModel } from '../models';
+import { NotificationModel, UserModel } from '../models';
+import { env } from '../config/env';
 import { getIO } from '../sockets';
 import { sendEmail } from './email.service';
 
@@ -28,9 +29,15 @@ export async function createNotification(params: {
     io.to(`user:${String(params.userId)}`).emit('notification:new', notification);
   }
 
-  if (params.emailTo) {
+  let recipientEmail = params.emailTo;
+  if (!recipientEmail && env.NODE_ENV !== 'test' && env.SMTP_HOST) {
+    const user = await UserModel.findById(params.userId).select('email').lean();
+    recipientEmail = user?.email;
+  }
+
+  if (recipientEmail) {
     await sendEmail({
-      to: params.emailTo,
+      to: recipientEmail,
       subject: params.title,
       html: `<div style="font-family:sans-serif;padding:16px;">
         <h2 style="color:#EA580C;">${params.title}</h2>
